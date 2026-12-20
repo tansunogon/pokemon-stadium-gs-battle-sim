@@ -7,8 +7,6 @@
 
 このリポジトリで扱うのはシミュレーターだけです。テストケースの生成と検証は、別のプロジェクトで行います。
 
-> **開発状況**: 入出力形式が決まった段階で、シミュレーター本体はまだありません。
-
 ## 何をするものか
 
 両者のポケモン・毎ターンの行動・乱数の結果を書いた**ケース**（`.case`）を読み、行動ごと・ターンごとの
@@ -23,6 +21,8 @@
 |---|---|
 | [`io_format.md`](io_format.md) | 入出力形式の仕様 |
 | [`pokemon-stadium-gs-battle-mechanics/`](pokemon-stadium-gs-battle-mechanics/README.md) | バトル仕様のドキュメント（submodule） |
+| `src/` | シミュレーターのソース |
+| [`INTERPRETATIONS.md`](INTERPRETATIONS.md) | ドキュメントだけでは決まらず、仮に解釈した点 |
 | [`CLAUDE.md`](CLAUDE.md) | 開発の方針（Claude Code 向け） |
 
 ## 取得
@@ -38,3 +38,16 @@ git clone --recurse-submodules <このリポジトリの URL>
 ```bash
 git submodule update --init
 ```
+
+## ビルドと実行
+
+C++20 に対応したコンパイラと CMake（3.16 以上）が必要です。
+
+```bash
+cmake -S . -B build
+cmake --build build
+./build/battle_sim 例.case > 例.trace
+```
+
+ファイルを省略すると、標準入力からケースを読みます。ケースに誤りがあれば、行番号と理由を標準エラー出力に書き、
+トレースは出さずに 0 以外の終了コードで終わります。
