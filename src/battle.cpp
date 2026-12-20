@@ -122,17 +122,13 @@ void Battle::runTurn() {
     } else if (a[0].kind == Act::Switch || a[1].kind == Act::Switch) {
         int s = a[0].kind == Act::Switch ? 0 : 1, o = 1 - s;
         bool pursued = a[o].kind == Act::Move && a[o].move == mv::Pursuit;
-        bool knockedOut = false;
-        if (pursued) {  // 02 おいうちと交代
-            perform(o);
-            knockedOut = fainted(s);
-        }
+        if (pursued) perform(o);  // 02 おいうちと交代。倒しても交代はそのまま行い、定期ダメージも受ける
         sendOut(s, a[s].move, false, false);
         side_[s].acted = true;
         act(o).destinyBond = false;  // 相手（交代した側）の行動が終わった
         if (!afterAction(s)) {
             if (!pursued) perform(o);
-            afterAction(o, knockedOut);  // 解釈 1
+            afterAction(o);
         }
     } else {
         int first = decideFirst();
@@ -202,7 +198,9 @@ Battle::Act Battle::effective(int s) {
 void Battle::resetBySelection(int s, const Act& a) {
     Active& u = act(s);
     if (a.move != mv::Protect && a.move != mv::Detect && a.move != mv::Endure) u.protectCount = 0;
-    if (a.kind != Act::Move || a.move != mv::FuryCutter) u.furyCount = 0;
+    // ねむっている間の ねごと では途切れない。れんぞくぎり が出なければ ねごと の側で 0 に戻す（解釈 1）
+    bool talking = a.move == mv::SleepTalk && mon(s).status == Status::Sleep;
+    if (a.kind != Act::Move || (a.move != mv::FuryCutter && !talking)) u.furyCount = 0;
     if (a.kind != Act::Move || a.move != mv::Rage) {
         u.raging = false;
         u.rageValue = 0;
@@ -231,21 +229,28 @@ void Battle::perform(int s) {
     explodedBy_ = -1;
     destinyTriggered_ = false;
     act(s).destinyBond = false;  // delayed.md みちづれ: 自分が次に行動するまで
+    lastActor_ = s;
+    for (int i = 0; i < 2; i++) actionItem_[i] = mon(i).item;
     Act a = effective(s);
     resetBySelection(s, a);
-    if (canAct(s, a)) {
-        Active& u = act(s);
+    Active& u = act(s);
+    bool can = canAct(s, a);
+    // block.md うらみ: 選んだあとで PP が 0 になった技は出ない
+    if (can && !a.continued && a.slot >= 0 && ppOf(s, u.slots[a.slot]) <= 0) can = false;
+    if (can) {
         if (!a.continued && a.slot >= 0) {
-            // 解釈 2: 選んだあとで PP が 0 になっていても、技は出る
-            int& pp = ppOf(s, u.slots[a.slot]);
-            pp = std::max(0, pp - 1);
+            ppOf(s, u.slots[a.slot])--;
         }
         if (!a.continued) u.lockCaller = -1;
         caller_ = a.continued ? u.lockCaller : -1;
         // 最後に使った技。呼び出した技では、呼び出したほうの技になる
         int used = caller_ >= 0 ? caller_ : a.move;
-        u.usedMove = used;
-        if (used != mv::Transform) u.lastMove = u.lastSeen = used;
+        if (a.move != mv::Bide || !a.continued) {  // がまん は、使った最初のターンだけ数える
+            u.usedMove = used;
+            // block.md 共通ルール: この 6 つは「最後に使った技」にならず、それより前の技も忘れられる
+            bool none = isCallerMove(used) || used == mv::Mimic || used == mv::Sketch || used == mv::Transform;
+            u.lastMove = u.lastSeen = none ? -1 : used;
+        }
         useMove(s, a.move, a.continued);
         caller_ = -1;
     } else {
@@ -269,6 +274,7 @@ bool Battle::canAct(int s, const Act& a) {
     if (m.status == Status::Sleep) {
         if (--m.sleepLeft <= 0) {
             clearStatus(s);
+            u.furyCount = 0;  // consecutive.md れんぞくぎり
         } else if (a.kind != Act::Move || (a.move != mv::Snore && a.move != mv::SleepTalk)) {
             return false;
         }
@@ -278,10 +284,11 @@ bool Battle::canAct(int s, const Act& a) {
         clearStatus(s);
     }
     if (u.flinched) return false;
-    // かなしばり の残りは、ねむり・こおり・ひるみ で動けなかったとき以外に減る（block.md）
+    // かなしばり の残りは、はかいこうせん の反動・ねむり・こおり・ひるみ で動けなかったとき以外に減る（block.md）
     if (u.disabledMove >= 0 && --u.disableLeft <= 0) u.disabledMove = -1;
     if (u.confusion > 0 && --u.confusion > 0 && chance(s, "confusion", 1, 2)) {
         hurt(s, selfHitDamage(s));
+        critLeft_ = false;  // 06 急所の判定をしない技
         return false;
     }
     if (u.attracted && chance(s, "attract", 1, 2)) return false;
@@ -290,7 +297,7 @@ bool Battle::canAct(int s, const Act& a) {
     return a.kind == Act::Move;
 }
 
-// 行動できなかったとき、ねむり・こおり になったときに、続けて出す技を終える
+// 行動できなかったときに、続けて出す技を終える
 void Battle::interrupt(int s) {
     Active& u = act(s);
     u.charging = -1;
@@ -304,7 +311,7 @@ void Battle::interrupt(int s) {
 }
 
 // 01 各行動の直後に起きること。ターンがここで終わるなら true
-bool Battle::afterAction(int s, bool skipResidual) {
+bool Battle::afterAction(int s) {
     std::string head = std::string("after ") + sideName(s);
     auto ended = [&] {
         checkFinished();
@@ -313,7 +320,7 @@ bool Battle::afterAction(int s, bool skipResidual) {
         return true;
     };
     if (fainted(0) || fainted(1)) return ended();
-    if (!skipResidual) residual(s);
+    residual(s);
     if (fainted(s)) return ended();
     emit(head);
     return false;
@@ -362,8 +369,10 @@ void Battle::endPhase() {
         if (checkHit(s, mv::FutureSight, true, "future_accuracy")) {
             lastMoveType_ = Type::Psychic;
             dealDamage(s, applyRandom(s, "future_damage", sd.futureDamage));
+        } else {
+            critLeft_ = false;  // 06 急所の判定をしない技
         }
-        if (destinyTriggered_) mon(s).hp = 0;  // 解釈 3
+        if (destinyTriggered_) mon(s).hp = 0;
         destinyTriggered_ = false;
     }
     stepCheck();
@@ -392,8 +401,9 @@ void Battle::endPhase() {
         bool used = false;
         for (auto& sl : act(s).slots) {
             int& pp = ppOf(s, sl);
-            int ups = sl.own >= 0 ? mon(s).spec->ppUp[sl.own] : 0;  // 借りた技には ポイントアップ がない（解釈 4）
-            if (pp > 0 || ups > 0) continue;
+            int ups = sl.own >= 0 ? mon(s).spec->ppUp[sl.own] : 0;  // 借りた技には ポイントアップ がない
+            if (pp > 0 || (ups > 0 && !sl.spiteShort)) continue;
+            sl.spiteShort = false;
             pp += sl.move == mv::Sketch ? 1 : 5;
             used = true;
         }
@@ -424,10 +434,11 @@ void Battle::endPhase() {
                      (m.item == it::IceBerry && m.status == Status::Burn) ||
                      (m.item == it::MintBerry && m.status == Status::Sleep);
         if (cures) {
-            clearStatus(s);
+            cureByBerry(s);
             m.item = -1;
         } else if (m.item == it::MiracleBerry && (m.status != Status::None || act(s).confusion > 0)) {
-            cureAll(s);
+            if (m.status != Status::None) cureByBerry(s);
+            act(s).confusion = 0;
             m.item = -1;
         } else if (m.item == it::BitterBerry && act(s).confusion > 0) {
             act(s).confusion = 0;
@@ -476,8 +487,8 @@ void Battle::replaceFainted() {
         explodedBy_ = -1;
         for (int s = 0; s < 2; s++)
             if (need[s]) sendOut(s, index[s], false, false);
-        checkFinished();  // まきびし で最後の 1 匹が倒れることがある
         emit("replaced");
+        checkFinished();  // まきびし で最後の 1 匹が倒れることがある
     }
 }
 
@@ -502,6 +513,7 @@ void Battle::sendOut(int s, int index, bool baton, bool byMove) {
     Mon& m = side_[s].party[index];
     n.index = index;
     n.species = m.spec->name;
+    n.hiddenPowerOf = m.spec;
     n.types = m.spec->types;
     for (int i = 0; i < 5; i++) n.raw[i] = m.spec->stats[i];
     for (size_t i = 0; i < m.spec->moves.size(); i++) n.slots.push_back({m.spec->moves[i], int(i), 0});
@@ -520,6 +532,7 @@ void Battle::sendOut(int s, int index, bool baton, bool byMove) {
         n.toxic = old.toxic;
         n.toxicCount = old.toxicCount;
         n.minimized = old.minimized;
+        n.curled = old.curled;
         n.nightmare = old.nightmare && m.status == Status::Sleep;
     }
     act(s) = n;
@@ -583,8 +596,8 @@ bool Battle::canInflict(int s, Status st, Type moveType) {
         default: return true;
     }
 }
-// by: 技を使った側（ねむりの長さの乱数の側）
-void Battle::inflict(int s, Status st, int by) {
+// by: 技を使った側（ねむりの長さの乱数の側）。byStatusMove: 追加効果ではなく変化技
+void Battle::inflict(int s, Status st, int by, bool byStatusMove) {
     Mon& m = mon(s);
     int berry = st == Status::Poison ? it::PsnCure : st == Status::Burn ? it::IceBerry : st == Status::Freeze ? it::BurntBerry
               : st == Status::Paralysis ? it::PrzCure : it::MintBerry;
@@ -600,23 +613,33 @@ void Battle::inflict(int s, Status st, int by) {
             act(s).toxic = false;
             act(s).toxicCount = 0;
         }
-        if (m.item == it::MiracleBerry) cureAll(s);
-        else clearStatus(s);
+        cureByBerry(s);
+        if (m.item == it::MiracleBerry) act(s).confusion = 0;
         m.item = -1;
         return;
     }
     m.status = st;
     Active& a = act(s);
     if (st == Status::Burn) a.cur[ATK] /= 2;
-    if (st == Status::Paralysis) a.cur[SPE] /= 4;
+    if (st == Status::Paralysis) {
+        // transform.md 写した能力値と やけど・まひ: 変化技なら、写した低下を除いてから 1/4 にする
+        if (byStatusMove) recomputeStat(s, SPE);
+        a.cur[SPE] /= 4;
+    }
     if (st == Status::Sleep) m.sleepLeft = turns + 1;
-    if (st == Status::Freeze) a.frozenThisTurn = true;
-    if (st == Status::Sleep || st == Status::Freeze) interrupt(s);
+    if (st == Status::Freeze) {  // 05 こおり: ころがる 以外の続けて出す技と、反動がその場で終わる
+        a.frozenThisTurn = true;
+        a.charging = -1;
+        a.where = Active::Ground;
+        a.rampageLeft = 0;
+        a.bideTotal = a.bideTurn = a.bideStored = 0;
+        a.recharge = false;
+        if (a.lockedMove != mv::Rollout) a.lockedMove = a.lockCaller = -1;
+    }
 }
 void Battle::clearStatus(int s) {
     Mon& m = mon(s);
     Active& a = act(s);
-    bool drop = m.status == Status::Burn || m.status == Status::Paralysis;
     if (m.status == Status::Poison) {
         a.toxic = false;
         a.toxicCount = 0;
@@ -624,7 +647,11 @@ void Battle::clearStatus(int s) {
     m.status = Status::None;
     m.sleepLeft = 0;
     a.nightmare = false;
-    if (drop) recompute(s);
+}
+// 状態異常がきのみで治った。へんしん で写した やけど・まひ の低下も消える（transform.md）
+void Battle::cureByBerry(int s) {
+    clearStatus(s);
+    recompute(s);
 }
 bool Battle::canConfuse(int s) {
     return mon(s).hp > 0 && act(s).confusion == 0 && act(s).substitute == 0 && side_[s].safeguard == 0;
@@ -633,13 +660,8 @@ void Battle::confuse(int s, int by) {
     Mon& m = mon(s);
     if (m.item == it::BitterBerry || m.item == it::MiracleBerry) {
         if (hasRng(by, "confuse_turns")) pick(by, "confuse_turns", 4);
-        if (m.item == it::MiracleBerry) cureAll(s);
-        m.item = -1;
+        m.item = -1;  // きせきのみ でも、こんらん だけが治り、状態異常は残る（items.md）
         return;
     }
     act(s).confusion = pick(by, "confuse_turns", 4) + 1;
-}
-void Battle::cureAll(int s) {
-    clearStatus(s);
-    act(s).confusion = 0;
 }

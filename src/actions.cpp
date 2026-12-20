@@ -13,7 +13,7 @@ void Battle::useMove(int s, int move, bool continued) {
     const Move& m = moves()[move];
     Active& u = act(s);
     lastMoveType_ = m.type;
-    if (m.eff == Eff::HiddenPower && mon(s).spec->hiddenPower) lastMoveType_ = mon(s).spec->hiddenPower->first;  // 解釈 6
+    if (m.eff == Eff::HiddenPower && u.hiddenPowerOf->hiddenPower) lastMoveType_ = u.hiddenPowerOf->hiddenPower->first;
     if (m.isStatus) return statusMove(s, move);
     bool asleep = mon(s).status == Status::Sleep;
     switch (m.eff) {
@@ -40,7 +40,7 @@ void Battle::useMove(int s, int move, bool continued) {
             if (u.lockedMove >= 0 && --u.rampageLeft == 0) {
                 u.lockedMove = -1;
                 u.lockCaller = -1;
-                // こんらんは攻撃より前。きのみ でその場では治らない。すでにこんらんしていれば決め直す（解釈 7）
+                // こんらんは攻撃より前。きのみ でその場では治らない。すでにこんらんしていれば決め直す
                 if (side_[s].safeguard == 0) u.confusion = pick(s, "rampage_confuse", 2) + 1;
             }
             return attack(s, move);
@@ -63,7 +63,11 @@ void Battle::missed(int s, int move, bool noEffect, const std::function<int()>& 
     Active& u = act(s);
     switch (moves()[move].eff) {
         case Eff::JumpKick:
-            if (!noEffect) hurt(s, std::max(1, wouldDeal() / 8));
+            if (!noEffect) {
+                int before = mon(s).hp;
+                hurt(s, std::max(1, wouldDeal() / 8));
+                act(1 - s).damageTaken = before - mon(s).hp;  // counter.md 外れた とびげり・とびひざげり
+            }
             break;
         case Eff::Explode:
             mon(s).hp = 0;
@@ -93,17 +97,23 @@ void Battle::attack(int s, int move) {
         case Eff::Ohko: case Eff::Flail: judgesCrit = false; break;
         default: break;
     }
-    // 残った急所は、急所の判定をする技が次に使われるまで残る
-    if (judgesCrit) critLeft_ = false;
+    // 残った急所は、急所の判定をする技か一撃必殺技が使われると消える。ほかの技は、失敗したときだけ消える
+    if (judgesCrit || m.eff == Eff::Ohko) critLeft_ = false;
     if (m.eff == Eff::Snore && !asleep) {
+        checkHit(s, move, false);  // 失敗しても ロックオン・こころのめ は使い切られる（06）
         critLeft_ = rollCrit(s, move);
         return;
     }
-    if (m.eff == Eff::FixedDamage && case_.littleCup) return;
+    if (m.eff == Eff::FixedDamage && case_.littleCup) {
+        checkHit(s, move, false);
+        critLeft_ = false;
+        return;
+    }
     if (m.eff == Eff::HiddenPower) {
-        if (!um.spec->hiddenPower) fail(um.spec->name + " の hidden_power が必要です");
-        type = um.spec->hiddenPower->first;
-        power = um.spec->hiddenPower->second;
+        const PokemonSpec& of = *u.hiddenPowerOf;
+        if (!of.hiddenPower) fail(of.name + " の hidden_power が必要です");
+        type = of.hiddenPower->first;
+        power = of.hiddenPower->second;
     }
 
     bool noEffect = move != mv::Struggle && immune(type, t);
@@ -116,28 +126,30 @@ void Battle::attack(int s, int move) {
     if (m.eff == Eff::Return) power = um.spec->happiness * 2 / 5;
     if (m.eff == Eff::Frustration) power = (255 - um.spec->happiness) * 2 / 5;
 
-    // 乱数を掛けたあとの、技ごとの倍率。「ダメージが N 倍」は、ことわりがなければここで掛ける（解釈 8）
-    int after = 1;
+    // 03 技ごとの倍率。before は乱数の前（順番 14）、after は後（順番 16）
+    int before = 1, after = 1;
     if ((move == mv::Gust || move == mv::Twister) && d.where == Active::InSky) after = 2;
     if ((move == mv::Earthquake || move == mv::Magnitude) && d.where == Active::Underground) after = 2;
     if (move == mv::Stomp && d.minimized) after = 2;
     if (m.eff == Eff::Pursuit && turn_.choose[t].kind == Choice::Switch) after = 2;
-    if (m.eff == Eff::FuryCutter) after = 1 << std::min(4, u.furyCount);
-    if (m.eff == Eff::Rage) after = u.rageValue + 1;
-    // ころがる は、急所やタイプ相性を反映したダメージに掛かる。乱数の前とする（解釈 8）
-    int rollout = 1;
-    if (m.eff == Eff::Rollout && !asleep) rollout = (1 << u.rolloutCount) * (u.curled ? 2 : 1);
+    if (m.eff == Eff::FuryCutter) before = 1 << std::min(4, u.furyCount);
+    if (m.eff == Eff::Rage) before = u.rageValue + 1;
+    if (m.eff == Eff::Rollout && !asleep) before = (1 << u.rolloutCount) * (u.curled ? 2 : 1);
 
     auto strike = [&](int nth) {
         bool crit = judgesCrit ? rollCrit(s, move) : critLeft_;
+        if (power == 0) return 0;  // おんがえし・やつあたり（03 計算式）
         int x = baseDamage(s, type, power, crit, m.eff == Eff::Explode) * nth;  // トリプルキック の倍率
-        x = applyModifiers(s, move, type, x) * rollout;
+        x = applyModifiers(s, move, type, x) * before;
         if (m.eff != Eff::Flail) x = applyRandom(s, "damage", x);
         return x * after;
     };
 
     bool hit = checkHit(s, move, !noEffect);
-    if (noEffect || !hit) return missed(s, move, noEffect, [&] { return strike(1); });
+    if (noEffect || !hit) {
+        critLeft_ = false;  // 06 急所の判定をしない技
+        return missed(s, move, noEffect, [&] { return strike(1); });
+    }
 
     if (m.eff == Eff::Magnitude) {
         int n = pick(s, "magnitude", 256);
@@ -210,19 +222,22 @@ void Battle::attack(int s, int move) {
             explodedBy_ = s;
             break;
         case Eff::Trap:
-            if (dm.hp > 0 && !hadSub && d.trap == 0) d.trap = pick(s, "trap_turns", 4) + 2;
+            if (dm.hp > 0 && d.substitute == 0 && d.trap == 0) d.trap = pick(s, "trap_turns", 4) + 2;
             break;
         default: break;
     }
     secondary(s, move, type, hadSub);
-    kingsRock(s, move, hadSub);
+    kingsRock(s, move);
 }
 
 // common.md 追加効果。結果に影響しないときは乱数を使わない
 void Battle::secondary(int s, int move, Type type, bool hadSub) {
     const Move& m = moves()[move];
     int t = 1 - s;
-    if (m.sec == Sec::None || hadSub) return;
+    if (m.sec == Sec::None) return;
+    // ようかいえき・アイアンテール・いわくだき と トライアタック は、攻撃のあとに みがわり が残っているかで決まる
+    bool late = m.sec == Sec::TriAttack || (m.sec == Sec::StatDown && m.secArg == DEF);
+    if (late ? act(t).substitute > 0 : hadSub) return;
     auto roll = [&] { return chance(s, "secondary", m.secChance, 256); };
     if (m.sec == Sec::Thief) {  // misc.md どろぼう。相手をひんしにしても奪う
         if (mon(s).item < 0 && mon(t).item >= 0 && roll()) std::swap(mon(s).item, mon(t).item);
@@ -281,10 +296,11 @@ void Battle::secondary(int s, int move, Type type, bool hadSub) {
 }
 
 // items.md おうじゃのしるし。攻撃が当たったあとに呼ぶ
-void Battle::kingsRock(int s, int move, bool hadSub) {
+void Battle::kingsRock(int s, int move) {
     const Move& m = moves()[move];
     int t = 1 - s;
-    if (mon(s).item != it::KingsRock || mon(t).hp == 0 || hadSub) return;
+    // 持ち物は、行動を始めたときのもの（どろぼう で奪っても、その行動では効かない）
+    if (actionItem_[s] != it::KingsRock || mon(t).hp == 0 || act(t).substitute > 0) return;
     if (m.sec != Sec::None && move != mv::Snore && move != mv::Thief && move != mv::Twineedle) return;
     if (move == mv::Gust || move == mv::Earthquake || move == mv::HyperBeam || move == mv::DreamEater || m.eff == Eff::Ohko || m.eff == Eff::Trap) return;
     if (!chance(s, "kings_rock", 30, 256)) return;
@@ -296,43 +312,43 @@ void Battle::kingsRock(int s, int move, bool hadSub) {
 void Battle::beatUp(int s, int move) {
     int t = 1 - s, n = int(side_[s].party.size());
     critLeft_ = false;
-    if (n == 1) return;
     if (!checkHit(s, move)) return;
-    bool hadSub = act(t).substitute > 0, any = false;
     int item = mon(s).item;
     for (int k = 0; k < n; k++) {
         int i = k == 0 ? 0 : n - k;  // 1 番目 → 最後 → … → 2 番目
         Mon& p = side_[s].party[i];
         if (p.hp == 0 || p.status != Status::None) {
-            if (k == n - 1) critLeft_ = rollCrit(s, move);  // 最後の分は、攻撃しなくても急所の判定だけをする
+            if (k == n - 1) {  // 最後の分は、攻撃しなくても急所の判定だけをする
+                critLeft_ = rollCrit(s, move);
+                act(t).damageTaken = 0;  // counter.md 返せる技・返せない技
+            }
             continue;
         }
-        any = true;
         bool crit = rollCrit(s, move);
-        int A = i == act(s).index ? act(s).raw[ATK] : p.spec->stats[ATK];  // 解釈 9
-        int x = (p.spec->level * 2 / 5 + 2) * moves()[move].power * A / act(t).raw[DEF] / 50;
+        // こうげき は、へんしん していても変身する前の値
+        int x = (p.spec->level * 2 / 5 + 2) * moves()[move].power * p.spec->stats[ATK] / act(t).raw[DEF] / 50;
         if (item >= 0 && items()[item].boost == Type::Dark) x = x * 11 / 10;
         if (crit) x *= 2;
         dealDamage(s, applyRandom(s, "damage", capDamage(x)));
         if (mon(t).hp == 0) return;
     }
-    if (any) kingsRock(s, move, hadSub);
+    if (n > 1) kingsRock(s, move);
 }
 
 // counter.md カウンター・ミラーコート
 void Battle::counter(int s, int move) {
     int t = 1 - s;
     bool isCounter = move == mv::Counter;
-    int used = act(t).usedMove;
-    if (!side_[t].acted || used < 0) return;
-    const Move& um = moves()[used];
-    // めざめるパワー は表のとおりノーマル、ハサミギロチン は威力のない技として扱う
-    if (um.isStatus || used == move || used == mv::Guillotine || isPhysical(um.type) != isCounter) return;
-    int taken = act(s).damageTaken;
-    if (taken <= 0 || immune(moves()[move].type, t)) return;
-    bool hadSub = act(t).substitute > 0;
+    int used = act(t).usedMove, taken = act(s).damageTaken;
+    // めざめるパワー は表のとおりノーマル、ハサミギロチン・がまん は威力のない技として扱う
+    bool ok = side_[t].acted && used >= 0 && !moves()[used].isStatus && used != move && used != mv::Guillotine &&
+              used != mv::Bide && isPhysical(moves()[used].type) == isCounter && taken > 0 && !immune(moves()[move].type, t);
+    if (!ok) {
+        critLeft_ = false;  // 06 急所の判定をしない技
+        return;
+    }
     dealDamage(s, taken * 2);
-    kingsRock(s, move, hadSub);
+    kingsRock(s, move);
 }
 
 // counter.md がまん
@@ -351,9 +367,8 @@ void Battle::bide(int s, bool continued) {
     u.lockCaller = -1;
     bool works = x > 0 && !immune(Type::Normal, 1 - s);
     if (!checkHit(s, mv::Bide, works) || !works) return;
-    bool hadSub = act(1 - s).substitute > 0;
     dealDamage(s, x);
-    kingsRock(s, mv::Bide, hadSub);
+    kingsRock(s, mv::Bide);
 }
 
 // ---- 変化技 ----
@@ -367,8 +382,6 @@ void Battle::statusMove(int s, int move) {
     const bool sub = d.substitute > 0, hidden = d.where != Active::Ground;
     // 命中判定をしてから、成功する条件 ok を確かめる
     auto hits = [&](bool ok) { return checkHit(s, move, ok) && ok; };
-    // 相手が最後に使った技。呼び出した技は「最後に使った技」がない扱い（block.md）
-    auto lastOf = [](int x) { return isCallerMove(x) ? -1 : x; };
 
     switch (m.eff) {
         // stat_stage.md・accuracy.md
@@ -414,7 +427,7 @@ void Battle::statusMove(int s, int move) {
             return;
         case Eff::Paralyze: {
             // タイプ相性があるのは でんじは・へびにらみ。しびれごな（くさ）は無効の相手がいない
-            if (hits(!sub && !immune(m.type, t) && canInflict(t, Status::Paralysis, m.type))) inflict(t, Status::Paralysis, s);
+            if (hits(!sub && !immune(m.type, t) && canInflict(t, Status::Paralysis, m.type))) inflict(t, Status::Paralysis, s, true);
             return;
         }
 
@@ -423,7 +436,10 @@ void Battle::statusMove(int s, int move) {
             if (hits(canConfuse(t))) confuse(t, s);
             return;
         case Eff::Swagger:
-            if (!hits(canChange(t, ATK, +2))) return;
+            if (!hits(canChange(t, ATK, +2))) {
+                critLeft_ = false;  // 06 急所の判定をしない技
+                return;
+            }
             changeStage(t, ATK, +2);
             if (canConfuse(t)) confuse(t, s);
             return;
@@ -449,14 +465,19 @@ void Battle::statusMove(int s, int move) {
             heal(s, weather_ == Weather::None ? maxHp(um) / 2 : weather_ == Weather::Sun ? maxHp(um) : maxHp(um) / 4);
             return;
         case Eff::Rest:
+        {
             if (um.hp == maxHp(um)) return;
+            bool nightmare = u.nightmare;
             clearStatus(s);
+            u.nightmare = nightmare;  // ねごと で出たときは、ねむりが続いているので消えない
+            recompute(s);             // やけど・まひ の低下と、へんしん で写した低下が消える
             u.toxic = false;
             u.toxicCount = 0;
             um.hp = maxHp(um);
             um.status = Status::Sleep;
             um.sleepLeft = 3;
             return;
+        }
         case Eff::HealBell:  // もうどくの効果は残り、カウントだけ 0 に戻る
             for (auto& p : us.party) {
                 p.status = Status::None;
@@ -485,7 +506,10 @@ void Battle::statusMove(int s, int move) {
             if (!hits(ds.acted && !bench.empty())) return;
             RngLine r = takeRng(s, "force_switch", "手持ちの番号");
             for (int i : bench)
-                if (r.name == std::to_string(i + 1)) return sendOut(t, i, false, true);
+                if (r.name == std::to_string(i + 1)) {
+                    u.lastMove = -1;  // アンコール も失敗するようになる（switching.md）
+                    return sendOut(t, i, false, true);
+                }
             fail("force_switch で出せないポケモンです: " + r.name, r.line);
         }
         case Eff::MeanLook:
@@ -500,30 +524,37 @@ void Battle::statusMove(int s, int move) {
 
         // block.md
         case Eff::Disable: {
-            int x = lastOf(d.lastSeen), sl = x < 0 ? -1 : findSlot(t, x);
+            int x = d.lastSeen, sl = x < 0 ? -1 : findSlot(t, x);
             if (!hits(sl >= 0 && ppOf(t, d.slots[sl]) > 0 && d.disabledMove < 0)) return;
             d.disabledMove = x;
             d.disableLeft = pick(s, "disable_turns", 7) + 1;  // 使えない行動の回数。その次の行動で解ける
             return;
         }
         case Eff::Encore: {
-            int x = lastOf(d.lastMove), sl = x < 0 || x == mv::Encore ? -1 : findSlot(t, x);
+            int x = d.lastMove, sl = x < 0 || x == mv::Encore ? -1 : findSlot(t, x);
             if (!hits(sl >= 0 && ppOf(t, d.slots[sl]) > 0 && d.encoreMove < 0)) return;
             d.encoreMove = x;
             d.encoreLeft = pick(s, "encore_turns", 4) + 2;
             return;
         }
         case Eff::Spite: {
-            int x = lastOf(d.lastSeen), sl = x < 0 ? -1 : findSlot(t, x);
+            int x = d.lastSeen, sl = x < 0 ? -1 : findSlot(t, x);
             if (!hits(sl >= 0 && ppOf(t, d.slots[sl]) > 0)) return;
-            int& pp = ppOf(t, d.slots[sl]);
-            pp = std::max(0, pp - (pick(s, "spite", 4) + 1));
+            Slot& target = d.slots[sl];
+            int& pp = ppOf(t, target);
+            int amount = pick(s, "spite", 4) + 1, cut = std::min(pp, amount);
+            target.spiteShort = pp < amount;
+            pp -= cut;
+            if (target.mimicOwn >= 0) {  // 元の ものまね の PP も、実際に減った分だけ減る（解釈 2）
+                int& own = dm.pp[target.mimicOwn];
+                own = own >= cut ? own - cut : 64 - (cut - own);
+            }
             return;
         }
 
         // borrow.md
         case Eff::MirrorMove: {
-            int x = lastOf(d.lastSeen);
+            int x = d.lastSeen;
             if (x >= 0 && findSlot(s, x) < 0) callMove(s, move, x);
             return;
         }
@@ -544,16 +575,20 @@ void Battle::statusMove(int s, int move) {
                 Eff e = moves()[sl.move].eff;
                 if (sl.move != mv::SleepTalk && sl.move != u.disabledMove && e != Eff::TwoTurn && e != Eff::Bide) can.push_back(sl.move);
             }
-            if (can.empty()) return;
+            if (can.empty()) {
+                u.furyCount = 0;
+                return;
+            }
             RngLine r = takeRng(s, "sleep_talk", "技の名前");
             int x = findMove(r.name);
             if (!std::count(can.begin(), can.end(), x)) fail("ねごと では出ない技です: " + r.name, r.line);
+            if (x != mv::FuryCutter) u.furyCount = 0;
             callMove(s, move, x);
             return;
         }
         case Eff::Mimic: {
-            int x = lastOf(d.lastSeen), own = findSlot(s, mv::Mimic);
-            if (hits(x >= 0 && x != mv::Struggle && own >= 0 && findSlot(s, x) < 0 && !hidden)) u.slots[own] = {x, -1, 5};
+            int x = d.lastSeen, own = findSlot(s, mv::Mimic);
+            if (hits(x >= 0 && x != mv::Struggle && own >= 0 && findSlot(s, x) < 0 && !hidden)) u.slots[own] = {x, -1, 5, u.slots[own].own};
             return;
         }
         case Eff::Nothing: return;
@@ -574,17 +609,18 @@ void Battle::statusMove(int s, int move) {
             u.species = d.species;
             u.types = d.types;
             std::copy(std::begin(d.raw), std::end(d.raw), std::begin(u.raw));
+            std::copy(std::begin(d.cur), std::end(d.cur), std::begin(u.cur));  // ランクと やけど・まひ を反映したあとの値
             std::copy(std::begin(d.stage), std::end(d.stage), std::begin(u.stage));
+            u.hiddenPowerOf = d.hiddenPowerOf;
             u.minimized = d.minimized;
             u.slots.clear();
             for (auto& sl : d.slots) u.slots.push_back({sl.move, -1, sl.move == mv::Sketch ? 1 : 5});
             u.disabledMove = -1;
             u.disableLeft = 0;
-            recompute(s);  // 解釈 10
             return;
         case Eff::Conversion: {
             auto ok = [&](int i) {
-                Type x = moves()[u.slots[i].move].type;  // めざめるパワー は技一覧のとおりノーマル（解釈 6）
+                Type x = moves()[u.slots[i].move].type;  // めざめるパワー はノーマルとして扱う
                 return x != Type::Unknown && !hasType(s, x);
             };
             bool any = false;
@@ -599,7 +635,7 @@ void Battle::statusMove(int s, int move) {
             fail("conversion で選ばれない技です: " + r.name, r.line);
         }
         case Eff::Conversion2: {
-            int x = lastOf(d.lastSeen);
+            int x = d.lastSeen;
             if (!hits(x >= 0 && moves()[x].type != Type::Unknown)) return;
             RngLine r = takeRng(s, "conversion2", "タイプ");
             int id = findType(r.name);

@@ -49,7 +49,7 @@ int Battle::baseDamage(int s, Type type, int power, bool crit, bool explode, boo
     if (ranks && (phys ? wall.reflect : wall.lightScreen) > 0) D *= 2;
     // 3. ふといホネ・でんきだま
     int item = mon(s).item;
-    if (phys && item == it::ThickClub && (u.species == "カラカラ" || u.species == "ガラガラ")) A *= 2;  // 解釈 5
+    if (phys && !selfHit && item == it::ThickClub && (u.species == "カラカラ" || u.species == "ガラガラ")) A *= 2;
     if (!phys && item == it::LightBall && u.species == "ピカチュウ") A *= 2;
     // 4. 能力値が 256 以上のとき
     if (A >= 256 || D >= 256) {
@@ -97,7 +97,7 @@ int Battle::applyModifiers(int s, int move, Type type, int d) {
     return d;
 }
 
-// 順番 14
+// 順番 15
 int Battle::applyRandom(int s, const std::string& kind, int d) {
     if (d <= 1) return d;
     return std::max(1, d * (216 + pick(s, kind, 39)) / 255);
@@ -112,14 +112,15 @@ int Battle::dealDamage(int s, int d, bool spare) {
     Active& a = act(t);
     Mon& m = mon(t);
     if (a.raging) a.rageValue++;  // consecutive.md いかり: みがわり に当たっても増える
+    if (d >= m.hp) {  // みがわり があっても、本体の残り HP と比べる（common.md）
+        int holder = 1 - lastActor_;  // ふつうは t。みらいよち では変わる（delayed.md）
+        if (spare || a.enduring) d = m.hp - 1;
+        else if (actionItem_[holder] == it::FocusBand && chance(holder, "focus_band", 30, 256)) d = m.hp - 1;
+    }
     if (a.substitute > 0) {       // common.md みがわりへの攻撃
         a.substitute = std::max(0, a.substitute - d);
         a.damageTaken = 0;
         return 0;
-    }
-    if (d >= m.hp) {
-        if (spare || a.enduring) d = m.hp - 1;
-        else if (mon(t).item == it::FocusBand && chance(t, "focus_band", 30, 256)) d = m.hp - 1;
     }
     d = std::min(d, m.hp);
     m.hp -= d;
@@ -151,16 +152,16 @@ bool Battle::checkHit(int s, int move, bool matters, const std::string& kind) {
     if (move == mv::Thunder && weather_ == Weather::Rain) return true;
     if (move == mv::Swift || move == mv::FeintAttack || move == mv::VitalThrow) return true;
     // 8. 命中率の計算
-    int acc = m.accuracy;
-    if (move == mv::Thunder && weather_ == Weather::Sun) acc = 50;
-    int v = acc * 255 / 100;
+    int v = m.accuracy * 255 / 100;
+    if (move == mv::Thunder && weather_ == Weather::Sun) v = 128;
     if (m.eff == Eff::Ohko) v = std::min(255, v + 2 * (mon(s).spec->level - mon(t).spec->level));
     static const int pct[13] = {33, 36, 43, 50, 60, 75, 100, 133, 166, 200, 233, 266, 300};
     if (!d.foresight) {
         v = std::max(1, v * pct[u.stage[ACC] + 6] / 100);
         v = std::min(255, std::max(1, v * pct[-d.stage[EVA] + 6] / 100));
     }
-    if (mon(t).item == it::BrightPowder) v = std::max(0, v - 20);
+    // ふつうは t の持ち物。みらいよち では変わる（delayed.md）
+    if (actionItem_[1 - lastActor_] == it::BrightPowder) v = std::max(0, v - 20);
     if (v >= 255) return true;
     if (v <= 0) return false;
     if (!matters) return true;

@@ -23,6 +23,8 @@ struct Slot {
     int move = -1;
     int own = -1;        // 本来の技なら手持ちの技の番号。PP は手持ち側にある
     int borrowedPp = 0;  // へんしん・ものまね で覚えた技の PP
+    int mimicOwn = -1;   // ものまね で覚えた技なら、元の ものまね の手持ちの技の番号
+    bool spiteShort = false;  // うらみ で減る量に足りずに PP が 0 になった（items.md ふしぎなきのみ）
 };
 
 // 場に出ているポケモン。交代すると消えるもの
@@ -35,6 +37,7 @@ struct Active {
     int stage[STAT_COUNT] = {};
     std::vector<Slot> slots;
     bool transformed = false;
+    const PokemonSpec* hiddenPowerOf = nullptr;  // めざめるパワー のタイプと威力を決めるポケモン
 
     int confusion = 0;
     bool attracted = false, flinched = false;
@@ -66,7 +69,7 @@ struct Active {
     int lastMove = -1;  // 最後に使った技。相手が交代しても残る（アンコール 用）
     int lastSeen = -1;  // 最後に使った技。どちらかが交代すると忘れる
     int usedMove = -1;  // このターンに使った技（カウンター・ミラーコート 用）
-    int damageTaken = 0;  // このターンに相手の技で最後に受けたダメージ
+    int damageTaken = 0;  // このターンに相手の技で最後に受けたダメージ（カウンター・ミラーコート 用）
     bool frozenThisTurn = false;
 };
 
@@ -103,6 +106,8 @@ private:
     Type lastMoveType_ = Type::Unknown;   // 直前に出た技のタイプ（07 自分を攻撃する）
     int explodedBy_ = -1;
     bool destinyTriggered_ = false;
+    int lastActor_ = 0;          // 最後に行動した側
+    int actionItem_[2] = {-1, -1};  // 最後の行動が始まったときの、両方の場のポケモンの持ち物
     int caller_ = -1;  // 呼び出した技（ゆびをふる など）を処理中なら、その技
     std::string out_;
 
@@ -137,7 +142,7 @@ private:
     void perform(int s);
     bool canAct(int s, const Act& a);
     void interrupt(int s);
-    bool afterAction(int s, bool skipResidual = false);
+    bool afterAction(int s);
     void residual(int s);
     void bothSwitched(int first, int second);
     void endPhase();
@@ -154,11 +159,11 @@ private:
     bool canChange(int s, int stat, int delta);
     bool changeStage(int s, int stat, int delta);
     bool canInflict(int s, Status st, Type moveType);
-    void inflict(int s, Status st, int by);
+    void inflict(int s, Status st, int by, bool byStatusMove = false);
     void clearStatus(int s);
+    void cureByBerry(int s);
     bool canConfuse(int s);
     void confuse(int s, int by);
-    void cureAll(int s);
     void heal(int s, int amount);
     void hurt(int s, int amount);
 
@@ -182,7 +187,7 @@ private:
     void counter(int s, int move);
     void bide(int s, bool continued);
     void secondary(int s, int move, Type type, bool hadSubstitute);
-    void kingsRock(int s, int move, bool hadSubstitute);
+    void kingsRock(int s, int move);
     void statusMove(int s, int move);
     void missed(int s, int move, bool noEffect, const std::function<int()>& wouldDeal);
 
