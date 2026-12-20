@@ -66,6 +66,7 @@ struct Active {
 
     int disabledMove = -1, disableLeft = 0;
     int encoreMove = -1, encoreLeft = 0;
+    bool encoreEmpty = false;  // アンコールされた ほえる・ふきとばし で相手を交代させ、出す技がない（block.md）
     int lastMove = -1;  // 最後に使った技。相手が交代しても残る（アンコール 用）
     int lastSeen = -1;  // 最後に使った技。どちらかが交代すると忘れる
     int usedMove = -1;  // このターンに使った技（カウンター・ミラーコート 用）
@@ -91,7 +92,7 @@ public:
 private:
     struct Finished {};
     struct Act {
-        enum Kind { None, Switch, Move, Recharge } kind = None;
+        enum Kind { None, Switch, Move, Recharge, Idle } kind = None;  // Idle: 何もせずに行動が終わる
         int move = -1;  // Switch のときは手持ちの番号
         int slot = -1;
         bool continued = false;  // 前のターンから続いている

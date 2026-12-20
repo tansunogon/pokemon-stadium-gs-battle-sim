@@ -23,6 +23,8 @@ void Battle::useMove(int s, int move, bool continued) {
                 u.where = Active::Ground;
                 u.lockCaller = -1;
             } else if (!(move == mv::SolarBeam && weather_ == Weather::Sun)) {
+                // ねごと で出た ゆびをふる・オウムがえし から出たときは、ねむっている間はためられずに失敗する
+                if (asleep) return;
                 u.charging = move;
                 u.lockCaller = caller_;
                 if (move == mv::Fly) u.where = Active::InSky;
@@ -508,6 +510,7 @@ void Battle::statusMove(int s, int move) {
             for (int i : bench)
                 if (r.name == std::to_string(i + 1)) {
                     u.lastMove = -1;  // アンコール も失敗するようになる（switching.md）
+                    if (u.encoreMove >= 0) u.encoreEmpty = true;  // 次のターンから技が出ない（block.md アンコール、解釈 3）
                     return sendOut(t, i, false, true);
                 }
             fail("force_switch で出せないポケモンです: " + r.name, r.line);
@@ -545,7 +548,7 @@ void Battle::statusMove(int s, int move) {
             int amount = pick(s, "spite", 4) + 1, cut = std::min(pp, amount);
             target.spiteShort = pp < amount;
             pp -= cut;
-            if (target.mimicOwn >= 0) {  // 元の ものまね の PP も、実際に減った分だけ減る（解釈 2）
+            if (target.mimicOwn >= 0) {  // 元の ものまね の PP も、実際に減った分だけ減る
                 int& own = dm.pp[target.mimicOwn];
                 own = own >= cut ? own - cut : 64 - (cut - own);
             }
@@ -575,14 +578,10 @@ void Battle::statusMove(int s, int move) {
                 Eff e = moves()[sl.move].eff;
                 if (sl.move != mv::SleepTalk && sl.move != u.disabledMove && e != Eff::TwoTurn && e != Eff::Bide) can.push_back(sl.move);
             }
-            if (can.empty()) {
-                u.furyCount = 0;
-                return;
-            }
+            if (can.empty()) return;
             RngLine r = takeRng(s, "sleep_talk", "技の名前");
             int x = findMove(r.name);
             if (!std::count(can.begin(), can.end(), x)) fail("ねごと では出ない技です: " + r.name, r.line);
-            if (x != mv::FuryCutter) u.furyCount = 0;
             callMove(s, move, x);
             return;
         }

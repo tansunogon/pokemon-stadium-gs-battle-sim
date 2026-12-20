@@ -187,6 +187,7 @@ Battle::Act Battle::effective(int s) {
     if (a.lockedMove >= 0) return {Act::Move, a.lockedMove, -1, true};
     if (c.kind == Choice::Switch) return {Act::Switch, c.index, -1, false};
     if (a.bideTotal > 0) return {Act::Move, mv::Bide, -1, true};
+    if (a.encoreMove >= 0 && a.encoreEmpty) return {Act::Idle, a.encoreMove, -1, false};
     if (a.encoreMove >= 0)
         if (int sl = findSlot(s, a.encoreMove); sl >= 0) return {Act::Move, a.encoreMove, sl, false};
     if (c.kind == Choice::Struggle) return {Act::Move, mv::Struggle, -1, false};
@@ -198,9 +199,8 @@ Battle::Act Battle::effective(int s) {
 void Battle::resetBySelection(int s, const Act& a) {
     Active& u = act(s);
     if (a.move != mv::Protect && a.move != mv::Detect && a.move != mv::Endure) u.protectCount = 0;
-    // ねむっている間の ねごと では途切れない。れんぞくぎり が出なければ ねごと の側で 0 に戻す（解釈 1）
-    bool talking = a.move == mv::SleepTalk && mon(s).status == Status::Sleep;
-    if (a.kind != Act::Move || (a.move != mv::FuryCutter && !talking)) u.furyCount = 0;
+    // ねごと などで出た れんぞくぎり も、選んだ技は れんぞくぎり ではないので数え直しになる
+    if (a.kind != Act::Move || a.move != mv::FuryCutter) u.furyCount = 0;
     if (a.kind != Act::Move || a.move != mv::Rage) {
         u.raging = false;
         u.rageValue = 0;
@@ -212,7 +212,9 @@ int Battle::decideFirst() {
     int pr[2];
     for (int s = 0; s < 2; s++) {
         Act a = effective(s);
-        pr[s] = a.kind == Act::Move && !(a.continued && act(s).lockCaller >= 0) ? moves()[a.move].priority : 0;
+        // 技が出ないアンコールの間も、アンコールされた技の優先度にする（解釈 2）
+        bool byMove = a.kind == Act::Move || a.kind == Act::Idle;
+        pr[s] = byMove && !(a.continued && act(s).lockCaller >= 0) ? moves()[a.move].priority : 0;
     }
     if (pr[0] != pr[1]) return pr[0] > pr[1] ? 0 : 1;
     bool claw[2] = {mon(0).item == it::QuickClaw, mon(1).item == it::QuickClaw};
@@ -234,10 +236,15 @@ void Battle::perform(int s) {
     Act a = effective(s);
     resetBySelection(s, a);
     Active& u = act(s);
-    bool can = canAct(s, a);
-    // block.md うらみ: 選んだあとで PP が 0 になった技は出ない
-    if (can && !a.continued && a.slot >= 0 && ppOf(s, u.slots[a.slot]) <= 0) can = false;
-    if (can) {
+    // block.md アンコール: 出す技がないときは、行動できるかの判定もせずに終わる
+    bool can = a.kind != Act::Idle && canAct(s, a);
+    // block.md うらみ: 選んだあとで PP が 0 になった技は出ない。れんぞくぎり は数え直しにならない（consecutive.md）
+    bool noPp = can && !a.continued && a.slot >= 0 && ppOf(s, u.slots[a.slot]) <= 0;
+    if (noPp) {
+        int fury = u.furyCount;
+        interrupt(s);
+        u.furyCount = fury;
+    } else if (can) {
         if (!a.continued && a.slot >= 0) {
             ppOf(s, u.slots[a.slot])--;
         }
@@ -253,7 +260,7 @@ void Battle::perform(int s) {
         }
         useMove(s, a.move, a.continued);
         caller_ = -1;
-    } else {
+    } else if (a.kind != Act::Idle) {
         interrupt(s);
     }
     if (destinyTriggered_) mon(s).hp = 0;
@@ -450,7 +457,10 @@ void Battle::endPhase() {
         Active& a = act(s);
         if (a.encoreMove < 0) continue;
         int sl = findSlot(s, a.encoreMove);
-        if (--a.encoreLeft <= 0 || sl < 0 || ppOf(s, a.slots[sl]) == 0) a.encoreMove = -1;
+        if (--a.encoreLeft <= 0 || sl < 0 || ppOf(s, a.slots[sl]) == 0) {
+            a.encoreMove = -1;
+            a.encoreEmpty = false;
+        }
     }
     emit("end");
     for (int s = 0; s < 2; s++) {
@@ -626,13 +636,25 @@ void Battle::inflict(int s, Status st, int by, bool byStatusMove) {
         if (byStatusMove) recomputeStat(s, SPE);
         a.cur[SPE] /= 4;
     }
-    if (st == Status::Sleep) m.sleepLeft = turns + 1;
+    if (st == Status::Sleep) {
+        m.sleepLeft = turns + 1;
+        // 05 行動したあとに、相手の技でねむったとき: 続けて出す技は ころがる も含めてその場で終わる。反動は残る
+        if (side_[s].acted) {
+            a.charging = -1;
+            a.where = Active::Ground;
+            a.rampageLeft = 0;
+            a.lockedMove = a.lockCaller = -1;
+            a.rolloutCount = 0;
+            a.bideTotal = a.bideTurn = a.bideStored = 0;
+        }
+    }
     if (st == Status::Freeze) {  // 05 こおり: ころがる 以外の続けて出す技と、反動がその場で終わる
         a.frozenThisTurn = true;
         a.charging = -1;
         a.where = Active::Ground;
         a.rampageLeft = 0;
-        a.bideTotal = a.bideTurn = a.bideStored = 0;
+        // まだ行動していなければ、そのターンの行動は がまん に決まっているので、行動できずに終わる（05 こおり）
+        if (side_[s].acted) a.bideTotal = a.bideTurn = a.bideStored = 0;
         a.recharge = false;
         if (a.lockedMove != mv::Rollout) a.lockedMove = a.lockCaller = -1;
     }
