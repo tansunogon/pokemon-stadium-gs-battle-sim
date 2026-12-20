@@ -212,9 +212,8 @@ int Battle::decideFirst() {
     int pr[2];
     for (int s = 0; s < 2; s++) {
         Act a = effective(s);
-        // 技が出ないアンコールの間も、アンコールされた技の優先度にする（解釈 2）
-        bool byMove = a.kind == Act::Move || a.kind == Act::Idle;
-        pr[s] = byMove && !(a.continued && act(s).lockCaller >= 0) ? moves()[a.move].priority : 0;
+        // 技が出ないアンコールの間（Idle）は、優先度 0 の技を選んだときと同じ（block.md アンコール）
+        pr[s] = a.kind == Act::Move && !(a.continued && act(s).lockCaller >= 0) ? moves()[a.move].priority : 0;
     }
     if (pr[0] != pr[1]) return pr[0] > pr[1] ? 0 : 1;
     bool claw[2] = {mon(0).item == it::QuickClaw, mon(1).item == it::QuickClaw};

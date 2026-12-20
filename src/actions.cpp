@@ -510,7 +510,7 @@ void Battle::statusMove(int s, int move) {
             for (int i : bench)
                 if (r.name == std::to_string(i + 1)) {
                     u.lastMove = -1;  // アンコール も失敗するようになる（switching.md）
-                    if (u.encoreMove >= 0) u.encoreEmpty = true;  // 次のターンから技が出ない（block.md アンコール、解釈 3）
+                    if (u.encoreMove >= 0) u.encoreEmpty = true;  // 次のターンから技が出ない（block.md アンコール）
                     return sendOut(t, i, false, true);
                 }
             fail("force_switch で出せないポケモンです: " + r.name, r.line);
