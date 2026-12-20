@@ -1,0 +1,3 @@
+[submodule "pokemon-stadium-gs-battle-mechanics"]
+	path = pokemon-stadium-gs-battle-mechanics
+	url = ../pokemon-stadium-gs-battle-mechanics.git
