@@ -165,7 +165,7 @@ void Battle::attack(int s, int move) {
         int n = pick(s, "present", 256);
         if (n > 205) {
             critLeft_ = rollCrit(s, move);  // 判定だけをして終わる
-            if (dm.hp < maxHp(dm)) heal(t, maxHp(dm) / 4);  // 最大HPを超えていても変わらない（解釈 2）
+            heal(t, maxHp(dm) / 4);
             return;
         }
         power = n <= 103 ? 40 : n <= 180 ? 80 : 120;
@@ -379,7 +379,7 @@ void Battle::bide(int s, bool continued) {
     kingsRock(s, mv::Bide);
 }
 
-// delayed.md みらいよち の攻撃が当たるとき
+// delayed.md みらいよち の攻撃が当たるとき。乱数の種類は、その場で出る場合も同じ（io_format 6.1）
 void Battle::futureHit(int s) {
     lastMoveType_ = Type::Psychic;  // 外れても変わる（07 自分を攻撃する）
     if (checkHit(s, mv::FutureSight, true, "future_accuracy")) {
