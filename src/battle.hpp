@@ -80,6 +80,7 @@ struct Side {
     int reflect = 0, lightScreen = 0, safeguard = 0;
     bool spikes = false;
     int futureTurns = 0, futureDamage = 0;  // この側が使った みらいよち
+    bool futureUnhit = false;               // 前のターンの終わりに、相手が HP 0 で当たらなかった みらいよち がある
     bool acted = false;                     // このターンの行動が終わった
 };
 
@@ -188,6 +189,7 @@ private:
     void beatUp(int s, int move);
     void counter(int s, int move);
     void bide(int s, bool continued);
+    void futureHit(int s);
     void secondary(int s, int move, Type type, bool hadSubstitute);
     void kingsRock(int s, int move);
     void statusMove(int s, int move);

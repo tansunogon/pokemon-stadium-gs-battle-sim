@@ -51,6 +51,10 @@ void Battle::useMove(int s, int move, bool continued) {
         case Eff::BeatUp: return beatUp(s, move);
         case Eff::FutureSight: {
             Side& sd = side_[s];
+            if (sd.futureUnhit) {  // 当たらなかった分の攻撃がその場で出る。新しい予定は入らない
+                sd.futureUnhit = false;
+                return futureHit(s);
+            }
             if (sd.futureTurns > 0) return;
             sd.futureDamage = baseDamage(s, m.type, m.power, critLeft_, false);
             sd.futureTurns = 3;
@@ -216,9 +220,11 @@ void Battle::attack(int s, int move) {
             }
             break;
         case Eff::Recoil:  // 相手の最後の 1 匹をひんしにしたときは受けない
-            if (aliveCount(t) > 0) hurt(s, std::max(1, dealt / 4));
+            // −1 のダメージなら、最大HPを超えても 1 増える（08 HP 0 のポケモンが攻撃を受けたとき）
+            if (dealt < 0) um.hp++;
+            else if (aliveCount(t) > 0) hurt(s, std::max(1, dealt / 4));
             break;
-        case Eff::Drain: heal(s, std::max(m.arg, dealt / 2)); break;
+        case Eff::Drain: heal(s, dealt < 0 ? maxHp(um) : std::max(m.arg, dealt / 2)); break;  // −1 のダメージなら最大まで
         case Eff::Explode:
             um.hp = 0;
             explodedBy_ = s;
@@ -344,12 +350,12 @@ void Battle::counter(int s, int move) {
     int used = act(t).usedMove, taken = act(s).damageTaken;
     // めざめるパワー は表のとおりノーマル、ハサミギロチン・がまん は威力のない技として扱う
     bool ok = side_[t].acted && used >= 0 && !moves()[used].isStatus && used != move && used != mv::Guillotine &&
-              used != mv::Bide && isPhysical(moves()[used].type) == isCounter && taken > 0 && !immune(moves()[move].type, t);
+              used != mv::Bide && isPhysical(moves()[used].type) == isCounter && taken != 0 && !immune(moves()[move].type, t);
     if (!ok) {
         critLeft_ = false;  // 06 急所の判定をしない技
         return;
     }
-    dealDamage(s, taken * 2);
+    dealDamage(s, taken * 2);  // −1 を返すと、相手の HP が 2 増える（08 HP 0 のポケモンが攻撃を受けたとき）
     kingsRock(s, move);
 }
 
@@ -371,6 +377,16 @@ void Battle::bide(int s, bool continued) {
     if (!checkHit(s, mv::Bide, works) || !works) return;
     dealDamage(s, x);
     kingsRock(s, mv::Bide);
+}
+
+// delayed.md みらいよち の攻撃が当たるとき
+void Battle::futureHit(int s) {
+    lastMoveType_ = Type::Psychic;  // 外れても変わる（07 自分を攻撃する）
+    if (checkHit(s, mv::FutureSight, true, "future_accuracy")) {
+        dealDamage(s, applyRandom(s, "future_damage", side_[s].futureDamage));
+    } else {
+        critLeft_ = false;  // 06 急所の判定をしない技
+    }
 }
 
 // ---- 変化技 ----
@@ -468,7 +484,7 @@ void Battle::statusMove(int s, int move) {
             return;
         case Eff::Rest:
         {
-            if (um.hp == maxHp(um)) return;
+            if (um.hp >= maxHp(um)) return;
             bool nightmare = u.nightmare;
             clearStatus(s);
             u.nightmare = nightmare;  // ねごと で出たときは、ねむりが続いているので消えない

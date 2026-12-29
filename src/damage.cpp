@@ -114,10 +114,9 @@ int Battle::dealDamage(int s, int d, bool spare) {
     if (a.raging) a.rageValue++;  // consecutive.md いかり: みがわり に当たっても増える
     if (d >= m.hp) {  // みがわり があっても、本体の残り HP と比べる（common.md）
         int holder = 1 - lastActor_;  // ふつうは t。みらいよち では変わる（delayed.md）
-        // HP 0 のまま場に残っているポケモン（08 まきびし）は、耐えても 0 のまま（解釈 2）
-        int endure = std::max(0, m.hp - 1);
-        if (spare || a.enduring) d = endure;
-        else if (actionItem_[holder] == it::FocusBand && chance(holder, "focus_band", 30, 256)) d = endure;
+        // HP 0 のまま場に残っているポケモンでは −1 のダメージになり、HP が 1 に増える（08 HP 0 のポケモンが攻撃を受けたとき）
+        if (spare || a.enduring) d = m.hp - 1;
+        else if (actionItem_[holder] == it::FocusBand && chance(holder, "focus_band", 30, 256)) d = m.hp - 1;
     }
     if (a.substitute > 0) {       // common.md みがわりへの攻撃
         a.substitute = std::max(0, a.substitute - d);

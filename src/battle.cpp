@@ -256,7 +256,8 @@ void Battle::perform(int s) {
         interrupt(s);
         u.furyCount = fury;
     } else if (can) {
-        if (!a.continued && a.slot >= 0) {
+        // delayed.md: 当たらなかった みらいよち をすぐに出すときは、PP が減らない
+        if (!a.continued && a.slot >= 0 && !(a.move == mv::FutureSight && side_[s].futureUnhit)) {
             ppOf(s, u.slots[a.slot])--;
         }
         if (!a.continued) u.lockCaller = -1;
@@ -385,14 +386,14 @@ void Battle::endPhase() {
     // 1. みらいよち
     for (int s = 0; s < 2; s++) {
         Side& sd = side_[s];
+        sd.futureUnhit = false;  // 次のターンに使わなければなくなる
         if (sd.futureTurns == 0 || --sd.futureTurns > 0) continue;
-        destinyTriggered_ = false;
-        lastMoveType_ = Type::Psychic;  // 外れても変わる（07 自分を攻撃する）
-        if (checkHit(s, mv::FutureSight, true, "future_accuracy")) {
-            dealDamage(s, applyRandom(s, "future_damage", sd.futureDamage));
-        } else {
-            critLeft_ = false;  // 06 急所の判定をしない技
+        if (fainted(1 - s)) {  // delayed.md 相手の HP がすでに 0 だと当たらない
+            sd.futureUnhit = true;
+            continue;
         }
+        destinyTriggered_ = false;
+        futureHit(s);
         if (destinyTriggered_) mon(s).hp = 0;
         destinyTriggered_ = false;
     }
@@ -580,7 +581,11 @@ void Battle::sendOut(int s, int index, bool baton, bool byMove) {
 
 // ---- HP・能力値・状態 ----
 
-void Battle::heal(int s, int amount) { mon(s).hp = std::min(maxHp(mon(s)), mon(s).hp + amount); }
+// 最大HPを超えているとき（08 HP 0 のポケモンが攻撃を受けたとき）は、満タンと同じで何も起きない（解釈 2）
+void Battle::heal(int s, int amount) {
+    Mon& m = mon(s);
+    if (m.hp < maxHp(m)) m.hp = std::min(maxHp(m), m.hp + amount);
+}
 void Battle::hurt(int s, int amount) { mon(s).hp = std::max(0, mon(s).hp - amount); }
 
 // 06 ランクと倍率の表
