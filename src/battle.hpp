@@ -108,6 +108,7 @@ private:
     int explodedBy_ = -1;
     bool destinyTriggered_ = false;
     int lastActor_ = 0;          // 最後に行動した側
+    bool moveUsed_ = false;      // 最後の行動で技が出た（外れたときも含む）
     int actionItem_[2] = {-1, -1};  // 最後の行動が始まったときの、両方の場のポケモンの持ち物
     int caller_ = -1;  // 呼び出した技（ゆびをふる など）を処理中なら、その技
     std::string out_;

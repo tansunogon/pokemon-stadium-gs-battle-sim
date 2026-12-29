@@ -121,16 +121,22 @@ void Battle::runTurn() {
         bothSwitched(first, 1 - first);
     } else if (a[0].kind == Act::Switch || a[1].kind == Act::Switch) {
         int s = a[0].kind == Act::Switch ? 0 : 1, o = 1 - s;
-        bool pursued = a[o].kind == Act::Move && a[o].move == mv::Pursuit;
-        if (pursued) perform(o);  // 02 おいうちと交代。倒しても交代はそのまま行い、定期ダメージも受ける
+        // 02 おいうちと交代。HP 0 のまま残っているポケモン（08 まきびし）の交代には割り込まない
+        bool pursued = a[o].kind == Act::Move && a[o].move == mv::Pursuit && !fainted(s);
+        if (pursued) perform(o);  // 倒しても交代はそのまま行い、定期ダメージも受ける
         sendOut(s, a[s].move, false, false);
         side_[s].acted = true;
         // 相手（交代した側）の行動が終わった。前のターンから残っている まもる などもここで終わる（protect.md）
         act(o).destinyBond = act(o).protecting = act(o).enduring = false;
         bool ended = afterAction(s);
         // delayed.md 当たるときの きあいのハチマキ・ひかりのこな: おいうち を使ったターンは、交代で出てきたポケモンの
-        // 持ち物を見る。出てきてすぐにひんしになったときは、引っ込めたポケモンのまま
-        if (pursued && act(s).index == a[s].move && !fainted(s)) actionItem_[s] = mon(s).item;
+        // 持ち物を見る。出てきてすぐにひんしになったときは、おいうち が出ていれば交代した側が最後に行動した側になり、
+        // 出ていなければ引っ込めたポケモンの持ち物のまま
+        if (pursued) {
+            bool newcomerFainted = act(s).index != a[s].move;  // すでに代わりが出ている
+            if (!newcomerFainted || moveUsed_) actionItem_[s] = side_[s].party[a[s].move].item;
+            if (newcomerFainted && moveUsed_) lastActor_ = s;
+        }
         if (!ended) {
             if (!pursued) perform(o);
             afterAction(o);
@@ -234,6 +240,7 @@ int Battle::decideFirst() {
 void Battle::perform(int s) {
     explodedBy_ = -1;
     destinyTriggered_ = false;
+    moveUsed_ = false;
     act(s).destinyBond = false;  // delayed.md みちづれ: 自分が次に行動するまで
     lastActor_ = s;
     for (int i = 0; i < 2; i++) actionItem_[i] = mon(i).item;
@@ -262,6 +269,7 @@ void Battle::perform(int s) {
             bool none = isCallerMove(used) || used == mv::Mimic || used == mv::Sketch || used == mv::Transform;
             u.lastMove = u.lastSeen = none ? -1 : used;
         }
+        moveUsed_ = true;
         useMove(s, a.move, a.continued);
         caller_ = -1;
     } else if (a.kind != Act::Idle) {
@@ -357,7 +365,7 @@ void Battle::residual(int s) {
     if (m.hp > 0 && a.cursed) hurt(s, max / 4);
 }
 
-// 01 両方が交代したターン。代わりのポケモンが まきびし で倒れたときは、次の側の確認でひんしになる（解釈 4）
+// 01 両方が交代したターン。代わりのポケモンが まきびし で倒れたときは、次の側の確認でひんしになる（08）
 void Battle::bothSwitched(int first, int second) {
     for (int s : {first, second}) {
         sendOut(s, turn_.choose[s].index, false, false);
@@ -482,7 +490,7 @@ void Battle::stepCheck() {
     checkFinished();
     bool both = fainted(0) && fainted(1);
     replaceFainted();
-    // 08 代わりに出たポケモンが まきびし で倒れたとき: 両方が同時に出て 2P 側が倒れたときだけ、もう一度だけ確認する（解釈 2）
+    // 08 代わりに出たポケモンが まきびし で倒れたとき: 両方が同時に出て 2P 側が倒れたときだけ、もう一度だけ確認する
     if (both && fainted(1)) {
         checkFinished();
         replaceFainted();
