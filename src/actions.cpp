@@ -127,7 +127,7 @@ void Battle::attack(int s, int move) {
 
     if (m.eff == Eff::Flail) {
         int x = um.hp * 48 / maxHp(um);
-        power = x <= 1 ? 200 : x <= 4 ? 150 : x <= 9 ? 100 : x <= 16 ? 80 : x <= 32 ? 40 : 20;
+        power = x <= 1 ? 200 : x <= 4 ? 150 : x <= 9 ? 100 : x <= 16 ? 80 : x <= 32 ? 40 : x <= 48 ? 20 : 40;
     }
     if (m.eff == Eff::Return) power = um.spec->happiness * 2 / 5;
     if (m.eff == Eff::Frustration) power = (255 - um.spec->happiness) * 2 / 5;
@@ -165,7 +165,7 @@ void Battle::attack(int s, int move) {
         int n = pick(s, "present", 256);
         if (n > 205) {
             critLeft_ = rollCrit(s, move);  // 判定だけをして終わる
-            heal(t, maxHp(dm) / 4);
+            if (dm.hp < maxHp(dm)) heal(t, maxHp(dm) / 4);  // 最大HPを超えていても変わらない（解釈 2）
             return;
         }
         power = n <= 103 ? 40 : n <= 180 ? 80 : 120;
@@ -478,7 +478,7 @@ void Battle::statusMove(int s, int move) {
         }
 
         // heal.md
-        case Eff::HealHalf: heal(s, maxHp(um) / 2); return;
+        case Eff::HealHalf: if (um.hp < maxHp(um)) heal(s, maxHp(um) / 2); return;
         case Eff::HealWeather:
             heal(s, weather_ == Weather::None ? maxHp(um) / 2 : weather_ == Weather::Sun ? maxHp(um) : maxHp(um) / 4);
             return;

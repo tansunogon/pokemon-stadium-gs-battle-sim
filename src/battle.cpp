@@ -256,15 +256,16 @@ void Battle::perform(int s) {
         interrupt(s);
         u.furyCount = fury;
     } else if (can) {
-        // delayed.md: 当たらなかった みらいよち をすぐに出すときは、PP が減らない
-        if (!a.continued && a.slot >= 0 && !(a.move == mv::FutureSight && side_[s].futureUnhit)) {
+        // delayed.md: 当たらなかった みらいよち をすぐに出すときは、PP が減らず、使った技として記録されない
+        bool unhitFuture = a.move == mv::FutureSight && side_[s].futureUnhit;
+        if (!a.continued && a.slot >= 0 && !unhitFuture) {
             ppOf(s, u.slots[a.slot])--;
         }
         if (!a.continued) u.lockCaller = -1;
         caller_ = a.continued ? u.lockCaller : -1;
         // 最後に使った技。呼び出した技では、呼び出したほうの技になる
         int used = caller_ >= 0 ? caller_ : a.move;
-        if (a.move != mv::Bide || !a.continued) {  // がまん は、使った最初のターンだけ数える
+        if (!unhitFuture && (a.move != mv::Bide || !a.continued)) {  // がまん は、使った最初のターンだけ数える
             u.usedMove = used;
             // block.md 共通ルール: この 6 つは「最後に使った技」にならず、それより前の技も忘れられる
             bool none = isCallerMove(used) || used == mv::Mimic || used == mv::Sketch || used == mv::Transform;
@@ -380,8 +381,7 @@ void Battle::bothSwitched(int first, int second) {
 
 void Battle::endPhase() {
     // 行動の直後に代わりに出たポケモンが まきびし で倒れていれば、ここで次を出す（08 まきびし）
-    checkFinished();
-    replaceFainted();
+    stepCheck();
     explodedBy_ = -1;
     // 1. みらいよち
     for (int s = 0; s < 2; s++) {
@@ -486,7 +486,7 @@ void Battle::endPhase() {
     }
 }
 
-// 01 ひんしの確認と交代のタイミング。1〜4 の処理のあとに 1 回ずつ
+// 01 ひんしの確認と交代のタイミング。1 の前と、1〜4 の処理のあとに 1 回ずつ
 void Battle::stepCheck() {
     checkFinished();
     bool both = fainted(0) && fainted(1);
@@ -581,11 +581,8 @@ void Battle::sendOut(int s, int index, bool baton, bool byMove) {
 
 // ---- HP・能力値・状態 ----
 
-// 最大HPを超えているとき（08 HP 0 のポケモンが攻撃を受けたとき）は、満タンと同じで何も起きない（解釈 2）
-void Battle::heal(int s, int amount) {
-    Mon& m = mon(s);
-    if (m.hp < maxHp(m)) m.hp = std::min(maxHp(m), m.hp + amount);
-}
+// 最大HPを超えていれば、最大HPに戻る（08 HP 0 のポケモンが攻撃を受けたとき）
+void Battle::heal(int s, int amount) { mon(s).hp = std::min(maxHp(mon(s)), mon(s).hp + amount); }
 void Battle::hurt(int s, int amount) { mon(s).hp = std::max(0, mon(s).hp - amount); }
 
 // 06 ランクと倍率の表
