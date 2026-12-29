@@ -125,8 +125,13 @@ void Battle::runTurn() {
         if (pursued) perform(o);  // 02 おいうちと交代。倒しても交代はそのまま行い、定期ダメージも受ける
         sendOut(s, a[s].move, false, false);
         side_[s].acted = true;
-        act(o).destinyBond = false;  // 相手（交代した側）の行動が終わった
-        if (!afterAction(s)) {
+        // 相手（交代した側）の行動が終わった。前のターンから残っている まもる などもここで終わる（protect.md）
+        act(o).destinyBond = act(o).protecting = act(o).enduring = false;
+        bool ended = afterAction(s);
+        // delayed.md 当たるときの きあいのハチマキ・ひかりのこな: おいうち を使ったターンは、交代で出てきたポケモンの
+        // 持ち物を見る。出てきてすぐにひんしになったときは、引っ込めたポケモンのまま
+        if (pursued && act(s).index == a[s].move && !fainted(s)) actionItem_[s] = mon(s).item;
+        if (!ended) {
             if (!pursued) perform(o);
             afterAction(o);
         }
@@ -352,7 +357,7 @@ void Battle::residual(int s) {
     if (m.hp > 0 && a.cursed) hurt(s, max / 4);
 }
 
-// 01 両方が交代したターン
+// 01 両方が交代したターン。代わりのポケモンが まきびし で倒れたときは、次の側の確認でひんしになる（解釈 4）
 void Battle::bothSwitched(int first, int second) {
     for (int s : {first, second}) {
         sendOut(s, turn_.choose[s].index, false, false);
@@ -365,15 +370,17 @@ void Battle::bothSwitched(int first, int second) {
 // ---- ターン終了時（01） ----
 
 void Battle::endPhase() {
-    for (int s = 0; s < 2; s++) act(s).protecting = act(s).enduring = false;
+    // 行動の直後に代わりに出たポケモンが まきびし で倒れていれば、ここで次を出す（08 まきびし）
+    checkFinished();
+    replaceFainted();
     explodedBy_ = -1;
     // 1. みらいよち
     for (int s = 0; s < 2; s++) {
         Side& sd = side_[s];
         if (sd.futureTurns == 0 || --sd.futureTurns > 0) continue;
         destinyTriggered_ = false;
+        lastMoveType_ = Type::Psychic;  // 外れても変わる（07 自分を攻撃する）
         if (checkHit(s, mv::FutureSight, true, "future_accuracy")) {
-            lastMoveType_ = Type::Psychic;
             dealDamage(s, applyRandom(s, "future_damage", sd.futureDamage));
         } else {
             critLeft_ = false;  // 06 急所の判定をしない技
@@ -470,10 +477,16 @@ void Battle::endPhase() {
     }
 }
 
-// 01 ひんしの確認と交代のタイミング
+// 01 ひんしの確認と交代のタイミング。1〜4 の処理のあとに 1 回ずつ
 void Battle::stepCheck() {
     checkFinished();
+    bool both = fainted(0) && fainted(1);
     replaceFainted();
+    // 08 代わりに出たポケモンが まきびし で倒れたとき: 両方が同時に出て 2P 側が倒れたときだけ、もう一度だけ確認する（解釈 2）
+    if (both && fainted(1)) {
+        checkFinished();
+        replaceFainted();
+    }
 }
 
 // ---- ひんしと交代（01） ----
@@ -486,19 +499,18 @@ void Battle::checkFinished() {
     throw Finished{};
 }
 
+// ひんしのポケモンの代わりを 1 回だけ出す。代わりが まきびし で倒れても、次の確認までは HP 0 のまま場に残る（08）
 void Battle::replaceFainted() {
-    while (fainted(0) || fainted(1)) {
-        bool need[2] = {fainted(0), fainted(1)};
-        Replace r = nextReplace(need[0], need[1]);
-        int index[2] = {-1, -1};
-        for (int s = 0; s < 2; s++)
-            if (need[s]) index[s] = takeReplace(s, r);
-        explodedBy_ = -1;
-        for (int s = 0; s < 2; s++)
-            if (need[s]) sendOut(s, index[s], false, false);
-        emit("replaced");
-        checkFinished();  // まきびし で最後の 1 匹が倒れることがある
-    }
+    bool need[2] = {fainted(0), fainted(1)};
+    if (!need[0] && !need[1]) return;
+    Replace r = nextReplace(need[0], need[1]);
+    int index[2] = {-1, -1};
+    for (int s = 0; s < 2; s++)
+        if (need[s]) index[s] = takeReplace(s, r);
+    explodedBy_ = -1;
+    for (int s = 0; s < 2; s++)
+        if (need[s]) sendOut(s, index[s], false, false);
+    emit("replaced");
 }
 
 Replace Battle::nextReplace(bool need1, bool need2) {
@@ -543,6 +555,8 @@ void Battle::sendOut(int s, int index, bool baton, bool byMove) {
         n.minimized = old.minimized;
         n.curled = old.curled;
         n.nightmare = old.nightmare && m.status == Status::Sleep;
+        n.protecting = old.protecting;  // 前のターンから残っている効果（protect.md 次のターンに効果が残る場面）
+        n.enduring = old.enduring;
     }
     act(s) = n;
     recompute(s);

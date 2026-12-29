@@ -645,9 +645,10 @@ void Battle::statusMove(int s, int move) {
         }
 
         // delayed.md・07
-        case Eff::DestinyBond: if (aliveCount(s) >= 2) u.destinyBond = true; return;
+        // 使う側が HP 0 で場に残っているとき（08 まきびし）も、まだひんしではないので 1 匹に数える（解釈 5）
+        case Eff::DestinyBond: if (!benchAlive(s).empty()) u.destinyBond = true; return;
         case Eff::PerishSong:
-            if (aliveCount(s) < 2) return;
+            if (benchAlive(s).empty()) return;
             for (int i = 0; i < 2; i++)
                 if (act(i).perish == 0) act(i).perish = 4;
             return;
